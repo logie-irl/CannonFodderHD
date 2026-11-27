@@ -46,8 +46,27 @@ static int illg(int opcode)
     return 0;
 }
 
+/* the game's disk routine (section "SOS"): d0 = what, a0 = a file name. When it
+ * looks for "disk1", "disk2" or "disk3" (to see which disk is in the drive),
+ * the drive gets that disk, as if you had swapped it. */
+#define SOS_ENTRY 0x08B41A
+static void sos_call(void)
+{
+    static const uint8_t sig[6] = {0x42, 0x79, 0x00, 0x08, 0xC6, 0x3A};   /* clr.w $8c63a */
+    if (memcmp(ram + SOS_ENTRY, sig, 6)) return;
+    uint32_t a0 = m68k_get_reg(NULL, M68K_REG_A0);
+    if (a0 >= CHIP_SIZE - 8) return;
+    const char *n = (const char *)ram + a0;
+    if (!strncmp(n, "disk", 4) && n[4] >= '1' && n[4] <= '3' && n[5] == 0) {
+        uint32_t w = rd16(0x8289C);                /* the disk the game is asking for */
+        int want = w >= 1 && w <= 3 ? (int)w - 1 : n[4] - '1';
+        if (disk_current() != want) { fprintf(stderr, "disk %d in the drive\n", want + 1); disk_insert(want); }
+    }
+}
+
 static void trace(unsigned pc)
 {
+    if (pc == SOS_ENTRY) sos_call();
     static uint8_t seen[0x10000];
     static int on = -1;
     static uint32_t stop_at;

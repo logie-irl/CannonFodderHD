@@ -312,31 +312,38 @@ static int cop_reached(int line, int hpos)
 }
 
 /* run the copper at this line and position; returns the colour clock it waits for on this line, or -1 */
+static int cop_hp = -1;                        /* where the copper is in the line while it runs */
 static int copper(int line, int hpos)
 {
     if (!(dmacon & 0x0200) || !(dmacon & 0x0080)) return -1;
     int lb = line & 0xFF;                     /* the copper compares the low 8 bits of the line */
+    int hp = hpos;
     for (int n = 0; n < 400; n++) {
         if (cop_state == 2) return -1;
         if (cop_state == 1) {
-            if (!cop_reached(lb, hpos)) {
+            if (hp >= 0xE2) return -1;         /* too late in the line: looked at again on the next */
+            if (!cop_reached(lb, hp)) {
                 int vm = 0x80 | ((cop_w2 >> 8) & 0x7F);
                 return (((cop_w1 >> 8) & vm) == (lb & vm)) ? (cop_w1 & 0xFE) : -1;
             }
             cop_state = 0;
         }
+        if (hp >= 0xE2) return -1;             /* the end of the line: go on with the next */
         uint16_t w1 = (uint16_t)rd16(cop_pc), w2 = (uint16_t)rd16(cop_pc + 2);
         cop_pc += 4;
+        hp += 4;                               /* two words fetched: four colour clocks */
         if (!(w1 & 1)) {                       /* MOVE */
             uint32_t r = w1 & 0x1FE;
+            cop_hp = hp;
             if (r >= 0x80 || ((reg[0x2E / 2] & 2) && r >= 0x40)) chips_write(0xDFF000 + r, w2, 2);
-            else { cop_state = 2; return -1; }
+            else { cop_state = 2; cop_hp = -1; return -1; }
+            cop_hp = -1;
         } else if (!(w2 & 1)) {                /* WAIT */
             if (w1 == 0xFFFF && w2 == 0xFFFE) { cop_state = 2; return -1; }
             cop_w1 = w1; cop_w2 = w2; cop_state = 1;
         } else {                               /* SKIP */
             cop_w1 = w1; cop_w2 = w2;
-            if (cop_reached(lb, hpos)) cop_pc += 4;
+            if (cop_reached(lb, hp)) cop_pc += 4;
         }
     }
     return -1;
@@ -353,7 +360,7 @@ static int line_drawing;
 static void colour_change(int idx, uint16_t v)
 {
     if (!line_drawing || nchanges >= 256) { pal[idx] = v & 0xFFF; return; }
-    changes[nchanges].h = line_cycle() / 2;
+    changes[nchanges].h = cop_hp >= 0 ? cop_hp : line_cycle() / 2;
     changes[nchanges].idx = idx;
     changes[nchanges].v = v & 0xFFF;
     nchanges++;
@@ -500,17 +507,15 @@ void chips_line(int line, void (*cpu)(int cycles))
     line_no = line;
     line_t0 = cycles_now();
     line_drawing = 1;
-    int done = 0;
+    int done = 0;                              /* CPU cycles run in this line */
     for (int guard = 0; guard < 64 && done < LINE_CYCLES; guard++) {
         int h = copper(line, done / 2);
         int until = h >= 0 ? h * 2 : LINE_CYCLES;
-        if (until <= done) until = done + 8;
+        if (until <= done) until = done + 2;
         if (until > LINE_CYCLES) until = LINE_CYCLES;
         cpu(until - done);
         done = until;
     }
-    if (done < LINE_CYCLES) cpu(LINE_CYCLES - done);
-    copper(line, 226);
     draw_line(line);
     line_drawing = 0;
     aacc += AUDIO_RATE / (50.0 * FRAME_LINES);
