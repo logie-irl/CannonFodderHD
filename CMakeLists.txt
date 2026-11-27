@@ -19,3 +19,9 @@ find_library(MATH m)
 if(MATH)
   target_link_libraries(musashi PUBLIC ${MATH})
 endif()
+
+# ---- the game
+find_package(SDL3 REQUIRED CONFIG)
+add_executable(cannonfodder src/main.c src/mem.c src/chips.c src/cia.c src/disk.c)
+target_link_libraries(cannonfodder PRIVATE musashi SDL3::SDL3)
+target_compile_options(cannonfodder PRIVATE -Wall -Wextra -O2)
