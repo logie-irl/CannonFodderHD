@@ -7,18 +7,25 @@
  * into chip memory, and DSKBLK is raised a little later. The disk turns: the
  * read starts where the head is, and CIA-B FLG sees the index once a turn. */
 #include "amiga.h"
+#include "m68k.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define TRACKS 168
-typedef struct Track { uint8_t *bits; uint32_t n; } Track;   /* packed MSB first */
+typedef struct Track {
+    uint8_t *bits; uint32_t n;                 /* packed MSB first */
+    uint16_t *tm;                              /* per byte cell time, 1000 = 2 us a bit; NULL = all 1000 */
+} Track;
 typedef struct Disk { Track t[TRACKS]; int loaded; } Disk;
 static Disk disks[3];
 static int cur = -1;                          /* the disk in the drive */
 static int cyl, head, motor, changed = 1, selected;
 static uint32_t rot;                           /* the bit under the head */
 static uint64_t rot_at;                        /* when rot was right */
+
+static int dlog = -1;
+#define DLOG(...) do { if (dlog < 0) dlog = getenv("CF_DISKLOG") != NULL; if (dlog) fprintf(stderr, __VA_ARGS__); } while (0)
 
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
@@ -39,11 +46,16 @@ static int put(Bits *t, int v)
     return 0;
 }
 
-static int ipf_track(const uint8_t *imge, const uint8_t *ext, size_t extn, Bits *t)
+#define MAXBLK 32
+typedef struct Layout { uint32_t n, start[MAXBLK], data_end[MAXBLK]; } Layout;   /* in bits */
+
+static int ipf_track(const uint8_t *imge, const uint8_t *ext, size_t extn, Bits *t, Layout *lay)
 {
     uint32_t blocks = be32(imge + 40);
     int prev = 0;
+    lay->n = blocks < MAXBLK ? blocks : MAXBLK;
     for (uint32_t bi = 0; bi < blocks; bi++) {
+        if (bi < MAXBLK) lay->start[bi] = t->n;
         if ((size_t)bi * 32 + 32 > extn) return -1;
         const uint8_t *bd = ext + bi * 32;
         uint32_t gapbits = be32(bd + 4), flags = be32(bd + 20), p = be32(bd + 28);
@@ -65,11 +77,32 @@ static int ipf_track(const uint8_t *imge, const uint8_t *ext, size_t extn, Bits 
                 else if (type == 2) { if (put(t, !prev && !b) || put(t, b)) return -1; prev = b; }
             }
         }
+        if (bi < MAXBLK) lay->data_end[bi] = t->n;
         for (uint32_t i = 0; i + 1 < gapbits; i += 2)
             if (put(t, 1) || put(t, 0)) return -1;
         prev = 0;
     }
     return 0;
+}
+
+/* Rob Northen Copylock (IPF density type 3): three sectors were written at a
+ * different speed, the fifth 5.5% fast, the sixth 0.5% fast and the seventh
+ * 4.5% slow, each change starting in the gap before the sector. The protection
+ * times its own reads of those sectors, so the cells must keep that timing. */
+static uint16_t *copylock_density(const Bits *b, const Layout *lay)
+{
+    if (lay->n < 7) return NULL;
+    uint32_t nbytes = (b->n + 7) / 8;
+    uint16_t *tm = malloc(nbytes * sizeof *tm);
+    if (!tm) return NULL;
+    for (uint32_t i = 0; i < nbytes; i++) tm[i] = 1000;
+    static const int delta[3] = { -55, -5, 45 };
+    for (int k = 0; k < 3; k++) {
+        int blk = 4 + k;
+        uint32_t from = lay->data_end[blk - 1] / 8, to = lay->data_end[blk] / 8;
+        for (uint32_t i = from; i < to && i < nbytes; i++) tm[i] = (uint16_t)(1000 + delta[k]);
+    }
+    return tm;
 }
 
 int disk_load(int n, const char *path, char *err, size_t errlen)
@@ -88,7 +121,7 @@ int disk_load(int n, const char *path, char *err, size_t errlen)
     }
     fclose(f);
     Disk *dk = &disks[n];
-    for (int T = 0; T < TRACKS; T++) { free(dk->t[T].bits); dk->t[T].bits = NULL; dk->t[T].n = 0; }
+    for (int T = 0; T < TRACKS; T++) { free(dk->t[T].bits); free(dk->t[T].tm); dk->t[T].bits = NULL; dk->t[T].tm = NULL; dk->t[T].n = 0; }
     const uint8_t *imge[TRACKS] = {0};
     uint32_t key[TRACKS] = {0};
     size_t o = 0, nn = (size_t)len;
@@ -106,8 +139,11 @@ int disk_load(int n, const char *path, char *err, size_t errlen)
             for (int T = 0; T < TRACKS; T++)
                 if (imge[T] && key[T] == k && o + l + dl <= nn) {
                     Bits b = {0};
-                    if (ipf_track(imge[T], d + o + l, dl, &b) == 0 && b.n > 1000) {
+                    Layout lay;
+                    if (ipf_track(imge[T], d + o + l, dl, &b, &lay) == 0 && b.n > 1000) {
+                        free(dk->t[T].bits); free(dk->t[T].tm);
                         dk->t[T].bits = b.b; dk->t[T].n = b.n; ok++;
+                        dk->t[T].tm = be32(imge[T] + 8) == 3 ? copylock_density(&b, &lay) : NULL;
                     } else free(b.b);
                 }
             o += dl;
@@ -142,13 +178,36 @@ static uint16_t word_at(const Track *t, uint32_t i)
     return v;
 }
 
-/* the head's position: 2 microseconds a bit, 300 turns a minute */
+/* the head's position: 2 microseconds a bit (scaled by the track's cell
+ * times), 300 turns a minute. Time is counted in thousandths of a bit. */
+static uint64_t carry;                          /* cycle remainder, x10000 */
+static uint32_t frac;                           /* thousandths into the bit under the head */
 static uint32_t head_pos(const Track *t)
 {
     uint64_t now = cycles_now();
-    uint64_t bits = (now - rot_at) * 10 / (142u * (uint32_t)cpu_mult);   /* 14.2 cycles a bit */
-    rot = (uint32_t)((rot + bits) % (t ? t->n : 100000));
+    uint64_t per = 142u * (uint32_t)cpu_mult;    /* 14.2 cycles a bit (tenths) */
+    uint64_t m = (now > rot_at ? now - rot_at : 0) * 10000 + carry;
+    uint64_t mb = m / per;                       /* thousandths of a bit gone by */
+    carry = m % per;
     rot_at = now;
+    if (!t) { rot = (uint32_t)((rot + (mb + frac) / 1000) % 100000); frac = (uint32_t)((mb + frac) % 1000); return rot; }
+    rot %= t->n;
+    if (!t->tm) {
+        mb += frac;
+        rot = (uint32_t)((rot + mb / 1000) % t->n);
+        frac = (uint32_t)(mb % 1000);
+        return rot;
+    }
+    uint64_t turn = (uint64_t)t->n * 1000;       /* close enough: the slow and fast sectors balance */
+    if (mb > 2 * turn) mb %= turn;
+    mb += frac;
+    for (;;) {
+        uint32_t c = t->tm[rot / 8];
+        if (mb < c) break;
+        mb -= c;
+        if (++rot == t->n) rot = 0;
+    }
+    frac = (uint32_t)mb;
     return rot;
 }
 
@@ -163,8 +222,6 @@ uint8_t disk_cia_a_bits(void)                 /* PRA bits 2 /CHNG, 3 /WPRO, 4 /T
     return v;
 }
 
-static int dlog = -1;
-#define DLOG(...) do { if (dlog < 0) dlog = getenv("CF_DISKLOG") != NULL; if (dlog) fprintf(stderr, __VA_ARGS__); } while (0)
 
 void disk_control(uint8_t old, uint8_t prb)
 {
@@ -205,6 +262,7 @@ void disk_dsklen(uint16_t v)
         uint32_t i;
         for (i = 0; i < t->n; i++) if (word_at(t, p + i) == sync) break;
         if (i == t->n) return;
+        DLOG("disk: sync %04X found at %u (head was at %u)\n", sync, (p + i) % t->n, p % t->n);
         p += i + 16;
         chips_intreq_set(0x1000);              /* DSKSYNC */
     }
@@ -220,7 +278,39 @@ void disk_line(void)
     if (motor && cur >= 0 && ++lines >= 313 * 10) { lines = 0; cia_flag_b(); }   /* the index, once a turn */
 }
 
-uint16_t disk_dskbytr(void) { return 0; }
+
+/* DSKBYTR: the disk's bytes as they pass the head (Copylock reads its key track
+ * this way): bit 15 a new byte since the last look, bit 12 the sync word has
+ * passed since the last look, bits 7-0 the byte */
+uint16_t disk_dskbytr(void)
+{
+    static uint32_t last_byte = ~0u, last_pos, align;
+    const Track *t = track();
+    if (!t || !motor) return 0;
+    uint32_t p = head_pos(t), v = 0;
+    uint32_t nbytes = (t->n + 7) / 8;
+    uint16_t sync = chips_reg(0x7E);
+    uint32_t span = (p + t->n - last_pos) % t->n, after = 0;
+    if (span > 64) span = 64;
+    for (uint32_t k = 0; k < span || k == 0; k++)          /* a sync word ended since the last look */
+        if (word_at(t, (p + t->n - k - 16) % t->n) == sync) {
+            v |= 0x1000;
+            align = (p + t->n - k) % t->n % 8;              /* the read shifter restarts at the sync's end */
+            after = k + 1;
+            break;
+        }
+    last_pos = p;
+    uint32_t done = ((p + t->n - align) % t->n) / 8;      /* whole bytes from the alignment */
+    uint32_t cb = (done + nbytes - 1) % nbytes;             /* the last byte shifted in */
+    if (after && after <= 8) last_byte = cb;                /* that is still the sync word: no new byte yet */
+    if (cb != last_byte) v |= 0x8000;
+    last_byte = cb;
+    uint32_t b = 0, s0 = cb * 8 + align;
+    for (int k = 0; k < 8; k++) b = b << 1 | (uint32_t)bit(t, s0 + (uint32_t)k);
+    if ((last_len & 0x8000) && (chips_dmacon() & 0x0210) == 0x0210) v |= 0x4000;
+    if (last_len & 0x4000) v |= 0x2000;
+    return (uint16_t)(v | b);
+}
 
 /* the boot block: AmigaDOS sectors 0 and 1 of cylinder 0, lower head */
 int disk_bootblock(uint8_t out[1024])

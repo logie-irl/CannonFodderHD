@@ -56,3 +56,34 @@ to $72222 and runs it. The loader drives the hardware directly:
   polled
 - reads track 2 (the directory), checks 'SOS6', finds its file by number and
   loads it block by block, then jumps to it
+
+## The Copylock
+
+Starting a mission (clicking Boot Hill's "go") copies a Rob Northen Copylock
+from $8A812 to $75F60 and enters it with `JMP $75F60`, registers loaded from a
+table beside it. The copylock comes back to the instruction after the JMP,
+`CMP.L #$3D742CF1,D0` (German version), and from there to the caller. What we
+learned getting it to run for real:
+
+- It runs in trace mode: the trace handler (built on the stack) decrypts each
+  instruction and mixes the stacked SR into its keys, so Musashi needs
+  `M68K_EMULATE_TRACE`.
+- It reads cylinder 0, upper head of disk 2 through DSKBYTR, not DMA: waits for
+  WORDEQUAL with DSKSYNC $8911, $8912, $8914 (and $8951), then counts loop
+  turns for 1023 bytes. The IPF marks that track with density type 3
+  ("Copylock Amiga"): the sectors after $8912, $8911 and $8914 were written
+  5.5% fast, 0.5% fast and 4.5% slow, from the gap before each sector. With
+  that timing our counts come out $D3C, $DFE, $EBF.
+- DSKBYTR's byte shifter restarts at the end of a matching sync word (with
+  WORDSYNC on); the sync word's own low byte is not reported as a byte.
+- Even so, its exit pops the table's encrypted A1 as the return address
+  ($9AA05B62) instead of $8A792, so something in its final stage still differs
+  from a real 68000 and Amiga. Since the key is fixed anyway (WHDLoad's notes:
+  all four copylocks force it), `copylock()` in main.c returns at once: it
+  spots the copylock's first three instructions (`MOVEM.L D0-A7,-(SP)`,
+  `PEA`, `MOVE.L (SP)+,$10`), checks it was entered with `JMP` and that the
+  next instruction is `CMP.L #key,D0`, and resumes there with that key in D0.
+
+Test hooks used for this (headless runner): `CF_WATCH=hex` prints registers
+when the PC gets there, `CF_RING=1` prints the last 4000 instructions before an
+unhandled exception or `CF_STOP_AT`, `CF_VECLOG=1` logs exceptions taken.

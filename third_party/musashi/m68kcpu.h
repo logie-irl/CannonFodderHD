@@ -1480,8 +1480,10 @@ static inline void m68ki_jump(uint new_pc)
 	m68ki_pc_changed(REG_PC);
 }
 
+extern void (*m68k_vector_hook)(unsigned vector);   /* CannonFodderHD: tests */
 static inline void m68ki_jump_vector(uint vector)
 {
+	if (m68k_vector_hook) m68k_vector_hook(vector);
 	REG_PC = (vector<<2) + REG_VBR;
 	REG_PC = m68ki_read_data_32(REG_PC);
 	m68ki_pc_changed(REG_PC);

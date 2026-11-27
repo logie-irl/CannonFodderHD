@@ -30,6 +30,19 @@ static void run_cpu(int cycles)
     cycles_base += (uint64_t)done;
 }
 
+/* tests: the last instructions run (CF_RING=1), printed when an exception has no handler */
+#define RING 4000
+static struct { uint32_t pc, op, d0, d1, a0, sp; uint16_t sr; } ring[RING];
+static unsigned ring_n;
+static int ring_on = -1;
+static void ring_dump(void)
+{
+    for (unsigned i = ring_n > RING ? ring_n - RING : 0; i < ring_n; i++) {
+        unsigned k = i % RING;
+        fprintf(stderr, "r %06X %08X sr %04X d0 %08X d1 %08X a0 %08X sp %08X\n", ring[k].pc, ring[k].op, ring[k].sr, ring[k].d0, ring[k].d1, ring[k].a0, ring[k].sp);
+    }
+}
+
 /* exceptions we have no handler for: vector n points at ROM_BASE + 2n, an ILLEGAL */
 static int illg(int opcode)
 {
@@ -37,6 +50,7 @@ static int illg(int opcode)
     if (pc >= ROM_BASE && pc < ROM_BASE + 512) {
         uint32_t n = (pc - ROM_BASE) / 2, sp = m68k_get_reg(NULL, M68K_REG_A7);
         uint32_t at = n == 2 || n == 3 ? rd32(sp + 10) : rd32(sp + 2);
+        if (ring_on > 0) ring_dump();
         fprintf(stderr, "exception %u (no handler) from $%06X, frame %u\n", n, at, frame);
         stopped = 1;
         m68k_end_timeslice();
@@ -64,9 +78,50 @@ static void sos_call(void)
     }
 }
 
+extern void (*m68k_vector_hook)(unsigned vector);
+static void vec_hook(unsigned v)
+{
+    static unsigned n;
+    if (v != 9 && n++ < 400) fprintf(stderr, "vector %u from $%06X sp %08X frame %u\n", v, m68k_get_reg(NULL, M68K_REG_PPC), m68k_get_reg(NULL, M68K_REG_SP), frame);
+}
+
+/* Rob Northen Copylock. Cannon Fodder's copylocks are decoys: each one hands
+ * back a fixed key whatever disk is in the drive (the WHDLoad install notes say
+ * so too), and the game only checks that key. The protection itself leans on
+ * trace-mode decryption and the bit timing of a key track, so rather than run
+ * it we return at once with the key the game is going to check for.
+ * The game enters with JMP $xxxxxx and the copylock comes back to the next
+ * instruction, a CMP.L #key,D0. */
+static int copylock(unsigned pc, uint32_t from)
+{
+    if (pc + 12 > CHIP_SIZE || rd32(pc) != 0x48E7FFFF || rd32(pc + 4) != 0x487A0018 || rd32(pc + 8) != 0x21DF0010) return 0;
+    from &= 0xFFFFFF;
+    if (rd16(from) != 0x4EF9 || rd32(from + 2) != pc) return 0;
+    uint32_t back = from + 6;
+    if (rd16(back) != 0xB0BC && rd16(back) != 0x0C80) return 0;             /* not the pattern we know: let it run */
+    uint32_t key = rd32(back + 2);
+    if (getenv("CF_DISKLOG")) fprintf(stderr, "copylock at $%06X: key $%08X, back to $%06X\n", pc, key, back);
+    m68k_set_reg(M68K_REG_D0, key);
+    m68k_set_reg(M68K_REG_PC, back);
+    return 1;
+}
+
 static void trace(unsigned pc)
 {
     if (pc == SOS_ENTRY) sos_call();
+    static uint32_t prev_pc;
+    uint32_t from = prev_pc;
+    prev_pc = pc;
+    if (copylock(pc, from)) { prev_pc = 0; return; }
+    if (ring_on < 0) ring_on = getenv("CF_RING") != NULL;
+    if (ring_on > 0 && pc >= 0x1000000) ring_on = 2;
+    if (ring_on == 1) {
+        unsigned k = ring_n++ % RING;
+        ring[k].pc = pc; ring[k].op = rd32(pc & 0xFFFFFF);
+        ring[k].d0 = m68k_get_reg(NULL, M68K_REG_D0); ring[k].d1 = m68k_get_reg(NULL, M68K_REG_D1);
+        ring[k].a0 = m68k_get_reg(NULL, M68K_REG_A0); ring[k].sp = m68k_get_reg(NULL, M68K_REG_SP);
+        ring[k].sr = (uint16_t)m68k_get_reg(NULL, M68K_REG_SR);
+    }
     static uint8_t seen[0x10000];
     static int on = -1;
     static uint32_t stop_at;
@@ -74,7 +129,15 @@ static void trace(unsigned pc)
         on = getenv("CF_TRACE") != NULL;
         stop_at = getenv("CF_STOP_AT") ? (uint32_t)strtoul(getenv("CF_STOP_AT"), NULL, 16) : 0;
     }
-    if (stop_at && pc == stop_at) { fprintf(stderr, "stop at $%06X, frame %u\n", pc, frame); stopped = 1; m68k_end_timeslice(); }
+    static uint32_t watch = 1;
+    if (watch == 1) watch = getenv("CF_WATCH") ? (uint32_t)strtoul(getenv("CF_WATCH"), NULL, 16) : 0;
+    if (watch && pc == watch) {
+        static int wn;
+        if (wn++ < 200) fprintf(stderr, "watch $%06X f%u d0 %08X d1 %08X d2 %08X d3 %08X a0 %08X a3 %08X sync %04X\n", pc, frame,
+            m68k_get_reg(NULL, M68K_REG_D0), m68k_get_reg(NULL, M68K_REG_D1), m68k_get_reg(NULL, M68K_REG_D2), m68k_get_reg(NULL, M68K_REG_D3),
+            m68k_get_reg(NULL, M68K_REG_A0), m68k_get_reg(NULL, M68K_REG_A3), chips_reg(0x7E)); if (wn < 200) fprintf(stderr, "  sp %08X ret %08X cyc %llu\n", m68k_get_reg(NULL, M68K_REG_SP), rd32(m68k_get_reg(NULL, M68K_REG_SP)), (unsigned long long)cycles_now());
+    }
+    if (stop_at && pc == stop_at) { if (ring_on > 0) ring_dump(); fprintf(stderr, "stop at $%06X, frame %u\n", pc, frame); stopped = 1; m68k_end_timeslice(); }
     if (!on) return;
     uint32_t k = (pc >> 8) & 0xFFFF;
     if (!seen[k]) { seen[k] = 1; fprintf(stderr, "pc $%06X (frame %u)\n", pc, frame); }
@@ -93,6 +156,7 @@ static int boot(char *err, size_t n)
     m68k_set_cpu_type(M68K_CPU_TYPE_68000);
     m68k_set_illg_instr_callback(illg);
     m68k_set_instr_hook_callback(trace);
+    if (getenv("CF_VECLOG")) m68k_vector_hook = vec_hook;
     wr32(0, 0x7FFF0);                                /* reset: stack and PC */
     wr32(4, 0x20000 + 12);
     m68k_pulse_reset();

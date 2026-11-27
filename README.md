@@ -16,8 +16,10 @@ images: the 3-disk version.
 
 ## Status
 
-Early work: see the issues. `tools/sos.py` reads the disks the way the game does
-(see docs/NOTES.md).
+Boots from your disks, runs the intro, Boot Hill and the mission briefing, and
+plays Mission 1 (headless tests so far; the Mac window and launcher are next).
+The game's Copylock is skipped with the key it checks for (see docs/NOTES.md).
+`tools/sos.py` reads the disks the way the game does.
 
 ## Building (macOS)
 
