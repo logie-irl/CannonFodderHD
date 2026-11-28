@@ -14,7 +14,7 @@
  * ENH_ name here, an entry in ENHANCEMENTS[] (launcher.c), then use
  * set.enh[ENH_...] where it takes effect. Value 0 is always the original game.
  * The trainer's options are rows of the same kind (trainer = 1), in their own panel. */
-enum { ENH_CPU, ENH_MOUSE, ENH_STEREO,
+enum { ENH_LANGUAGE, ENH_CPU, ENH_MOUSE, ENH_STEREO,
        TR_INVINCIBLE, TR_RECRUITS, TR_SQUAD,          /* the trainer's rows */
        ENH_COUNT };
 #define ENH_MAX 32                  /* room in the settings */

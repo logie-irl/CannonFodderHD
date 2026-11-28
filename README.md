@@ -39,6 +39,9 @@ An app with your disks inside is for your own use only.
 - **Picture**: window size, full screen (F11), display PIXEL / SMOOTH / 4:3
   (Cmd+D), scanlines (Cmd+L), filter NONE / EDGES / CRT (Cmd+G).
 - **Enhancements**: each row's first value is the original game.
+  - LANGUAGE: ENGLISH (the default) puts the German version's texts into
+    English: briefings, mission and phase names, objectives, Boot Hill,
+    credits, the load, save and disk menus. GERMAN leaves them as on the disks.
   - CPU SPEED: A500, x2, x4, x8 (Cmd+- / Cmd+= in the game): less slowdown
     when the screen is busy.
   - MOUSE SPEED: how far the pointer goes for a move of your Mac's mouse.

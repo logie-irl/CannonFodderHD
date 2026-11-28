@@ -12,6 +12,7 @@
 #include "m68k.h"
 #include "launcher.h"
 #include "trainer.h"
+#include "translate.h"
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -177,6 +178,7 @@ static void one_frame(void)
 {
     frame++;
     trainer_frame();
+    translate_frame();
     chips_frame_start();
     cia_vsync();
     for (int l = 0; l < FRAME_LINES; l++) {
@@ -577,6 +579,8 @@ int main(int argc, char **argv)
     tr_invincible = set.enh[TR_INVINCIBLE];
     tr_recruits = set.enh[TR_RECRUITS];
     tr_squad = set.enh[TR_SQUAD];
+    translate_on = set.enh[ENH_LANGUAGE];
+    if (getenv("CF_ENGLISH")) translate_on = atoi(getenv("CF_ENGLISH"));   /* tests */
     if (getenv("CF_TRAINER")) sscanf(getenv("CF_TRAINER"), "%d,%d,%d", &tr_invincible, &tr_recruits, &tr_squad);   /* tests */
     if (getenv("CF_CPU")) cpu_mult = atoi(getenv("CF_CPU"));
     char err[256];

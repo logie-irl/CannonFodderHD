@@ -13,6 +13,8 @@
 /* ---- the enhancements: value 0 is always the original game ---- */
 const int CPU_MULT[] = {1, 2, 4, 8};
 const Enhancement ENHANCEMENTS[ENH_COUNT] = {
+    [ENH_LANGUAGE] = {0, "language", "LANGUAGE", 2, {"GERMAN", "ENGLISH"},
+                      {"AS ON YOUR DISKS", "THE GAME'S TEXTS IN ENGLISH"}, NULL},
     [ENH_CPU] = {0, "cpu", "CPU SPEED", 4, {"A500", "X2", "X4", "X8"},
                  {"7 MHZ, AS THE AMIGA 500", "LESS SLOWDOWN", "LESS SLOWDOWN STILL", "NO SLOWDOWN"},
                  "CMD+- CMD+="},
@@ -34,6 +36,7 @@ void settings_defaults(Settings *s)
 {
     memset(s, 0, sizeof *s);
     s->scale = 3;
+    s->enh[ENH_LANGUAGE] = 1;                   /* English unless you choose German */
 }
 
 static void trim(char *t)

@@ -104,3 +104,23 @@ record +4: its sprite's offset in the table.
 - Recruits: the word kept at 30 or more; Cmd+R adds 15.
 
 Test hooks: CF_TRAINER=invincible,recruits,squad; CF_WWATCH=lo-hi logs writes.
+
+## English (src/translate.c, src/english.h)
+
+The German version's texts are plain bytes in its program, $FF after each
+(Ä Ö Ü as $8E $99 $9A in the briefing font, ä ö ü $84 $94 $81 elsewhere):
+credits at $9D28C (read in sequence, a layout byte or two before each piece),
+objectives at $A4EDE (pointer table $A4EBE), Boot Hill's score line $A659E,
+the briefing at $A84C2-$A8665, mission names (pointers at $A8932, 24) and phase
+names (pointers at $A8992, 72), the load/save/disk menus at $AA756-$AB552.
+
+tools/make_english.py writes src/english.h from a dump taken at a briefing: each
+German text with its English. At run time an English text that fits goes where
+the German was; a longer one goes into our ROM space ($F88000 on) and the game's
+pointers to the German are moved to it; credits keep their length (spaces both
+sides, they are centred). The program is unpacked as it loads, copying from what
+it has already unpacked, so nothing is changed until every text is there and
+has not changed for 10 frames.
+
+English mission and phase names are the English version's as far as known (a
+SNES walkthrough's list; the SNES renamed a few).
