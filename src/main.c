@@ -225,6 +225,13 @@ static void scripted(void)
         }
         p = strchr(p, ','); if (p) p++;
     }
+    const char *pk = getenv("CF_POKE");               /* frame:addr:len:byte (hex), ... */
+    for (const char *p = pk; p && *p;) {
+        unsigned fr, a, n, v;
+        if (sscanf(p, "%u:%x:%x:%x", &fr, &a, &n, &v) == 4 && fr == frame)
+            for (unsigned i = 0; i < n; i++) wr8(a + i, v);
+        p = strchr(p, ','); if (p) p++;
+    }
     const char *k = getenv("CF_KEYS");                /* frame:hex[d|u|p] */
     for (const char *p = k; p && *p;) {
         int fr; unsigned code; char what = 'p';

@@ -124,3 +124,23 @@ has not changed for 10 frames.
 
 English mission and phase names are the English version's as far as known (a
 SNES walkthrough's list; the SNES renamed a few).
+
+### Words drawn as pictures
+
+- In a mission: VERSUCH ES / NOCHEINMAL (sprite sheets $CA + $CB, side by side,
+  64 pixels apart), BEENDET under MISSION / PHASE ($A0), SPIELENDE ($C1). They
+  are cut from the terrain's copt picture (320 x 337, 4 planes of 13480 bytes
+  at $3294A) through the in-game sheet table at $8DE8E: each sheet {picture,
+  mask, columns, rows}, drawn (columns - 1) x 16 pixels wide; the mask is the
+  planes ORed, columns x 2 bytes a row, made by the game (0 until then).
+- The roll of honour's banners SIEGREICHE HELDON and IN AUSFUEHRUNG SEINER
+  DIENSTE VERSCHWUNDEN: rankfont picture (320 x 256, 5 planes of 10240 bytes,
+  also at $3294A), rows 186 and 214, 224 x 28, gold colour 12 on stone.
+
+make_english.py redraws them in English (TRY AGAIN, COMPLETE, GAME OVER, HEROES
+IN VICTORY, LOST IN SERVICE): the small letters from the German ones plus T, Y,
+G drawn to match; the big ones rendered with Liberation Serif, outlined like the
+German; banner letters replaced with stone from the picture's empty stone
+block. translate.c puts them in when a sheet's (or banner's) pixels are the
+German word, checked 10 times a second. Only the jungle terrain's copt picture
+has been checked; another terrain whose words differ stays German until added.

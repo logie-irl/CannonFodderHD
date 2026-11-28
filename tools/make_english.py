@@ -3,7 +3,10 @@
 src/translate.c. Run with a memory dump taken at a mission briefing (headless
 runner, CF_DUMP) to check every German text is where the table says:
 
-    python3 tools/make_english.py [DUMP]
+    python3 tools/make_english.py DUMP [DUMP2]
+
+DUMP: in a mission (German texts and the copt picture); DUMP2: at the roll of
+honour after a mission (the rankfont picture), for the banners.
 
 The German side is matched byte for byte before anything is changed, so the
 table only ever touches the German Amiga version it was made from."""
@@ -137,7 +140,158 @@ def main():
             assert len(en_b) == len(de)
         out.append('    {0x%06X, %d, %s, %s},' % (a, len(de), c(de), c(en_b)))
     out.append('};')
+    out.append('')
+    out.append('#define COPT_PICTURE 0x%06X   /* the copt picture: 4 planes of COPT_PLANE bytes, 40 a row */' % COPT)
+    out.append('#define COPT_PLANE %d' % PLANE)
+    out.append('#define SPRITE_SHEETS 0x%06X  /* pointers to {picture, mask, columns, rows} */' % SHEETS)
+    out.append('static const Picture PICTURES[] = {')
+    pics = pictures(dump)
+    def sig(a):
+        v = 2166136261
+        for row in a:
+            for x in row: v = ((v ^ x) * 16777619) & 0xFFFFFFFF
+        return v
+    for k, de, en in pics:
+        h, w = len(en), len(en[0])
+        data = bytes((en[y][x] << 4) | en[y][x + 1] for y in range(h) for x in range(0, w, 2))
+        out.append('    {0x%02X, %d, %d, 0x%08Xu, 0x%08Xu,' % (k, w, h, sig(de), sig(en)))
+        for i in range(0, len(data), 32):
+            out.append('     ' + c(data[i:i + 32]) + ('},' if i + 32 >= len(data) else ''))
+    out.append('};')
+    if len(sys.argv) > 2:
+        dump2 = open(sys.argv[2], 'rb').read()
+        out.append('')
+        out.append('#define RANKFONT_PICTURE 0x%06X   /* the roll of honour\'s picture: 5 planes of RANKFONT_PLANE bytes */' % RANKFONT)
+        out.append('#define RANKFONT_PLANE %d' % RANK_PLANE)
+        out.append('static const Banner BANNERS_EN[] = {')
+        for row, de, en in banners(dump2):
+            out.append('    {%d, 0x%08Xu, 0x%08Xu,' % (row, sig(de), sig(en)))
+            data = bytes(en[y][x] for y in range(28) for x in range(224))
+            for i in range(0, len(data), 32):
+                out.append('     ' + c(data[i:i + 32]) + ('},' if i + 32 >= len(data) else ''))
+        out.append('};')
     open('src/english.h', 'w').write('\n'.join(out) + '\n')
-    print('%d texts' % len(T))
+    print('%d texts, %d pictures' % (len(T), len(pics)))
+
+
+# ---- the words drawn as pictures (in the terrain's "copt" picture) ----
+# sheet: (table index, German word); each is redrawn in English: fill colour 6
+# with an outline of colour 5 and a shadow row under it, as the German letters.
+SMALL = {   # the German small letters (7 rows), plus T, Y and G drawn to match
+ 'R': ["#######..", ".##...##.", ".##...##.", ".######..", ".##..##..", ".##...##.", "###....##"],
+ 'A': ["...##...", "..####..", "..####..", ".##..##.", ".######.", "##....##", "##....##"],
+ 'I': ["######", "..##..", "..##..", "..##..", "..##..", "..##..", "######"],
+ 'N': ["##....##", "###...##", "####..##", "##.##.##", "##..####", "##...###", "##....##"],
+ 'T': ["########", "##.##.##", "...##...", "...##...", "...##...", "...##...", "..####.."],
+ 'Y': ["##....##", "##....##", ".##..##.", "..####..", "...##...", "...##...", "..####.."],
+ 'G': ["..#####.", ".##...##", "##......", "##..####", "##....##", ".##...##", "..#####."],
+}
+
+def small_text(word):
+    rows = [''] * 7
+    for i, ch in enumerate(word):
+        g = SMALL[ch]
+        for r in range(7): rows[r] += ('..' if i else '') + g[r]
+    return rows
+
+def big_text(word, cap, maxw):
+    from PIL import Image, ImageDraw, ImageFont
+    F = '/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf'
+    for size in range(40, 8, -1):
+        f = ImageFont.truetype(F, size)
+        bb = f.getbbox('H')
+        if bb[3] - bb[1] > cap: continue
+        w = int(f.getlength(word)) + 2
+        if w > maxw: continue
+        im = Image.new('L', (w, bb[3] - bb[1] + 1), 0)
+        ImageDraw.Draw(im).text((1, -bb[1]), word, font=f, fill=255)
+        px = im.load()
+        return [''.join('#' if px[x, y] > 110 else '.' for x in range(im.size[0])) for y in range(im.size[1])]
+
+def compose(lines, W, H, gap=1):
+    """the lines centred in W x H, as colour numbers: 6 the letters, 5 their edge"""
+    fill = [[0] * W for _ in range(H)]
+    th = sum(len(l) for l in lines) + gap * (len(lines) - 1)
+    y = (H - th) // 2
+    for l in lines:
+        x0 = (W - len(l[0])) // 2
+        for r, row in enumerate(l):
+            for c, ch in enumerate(row):
+                if ch == '#' and 0 <= y + r < H and 0 <= x0 + c < W: fill[y + r][x0 + c] = 1
+        y += len(l) + gap
+    out = [[0] * W for _ in range(H)]
+    for y in range(H):
+        for x in range(W):
+            if fill[y][x]: out[y][x] = 6; continue
+            near = any(fill[y + dy][x + dx] for dy in (-1, 0, 1) for dx in (-1, 0, 1)
+                       if 0 <= y + dy < H and 0 <= x + dx < W)
+            above = any(fill[y - 2][x + dx] for dx in (-1, 0, 1) if y >= 2 and 0 <= x + dx < W)
+            if near or above: out[y][x] = 5
+    return out
+
+COPT = 0x3294A          # the copt picture in memory: 320 wide, 4 planes of 13480 bytes
+PLANE = 13480
+SHEETS = 0x8DE8E        # the in-game sprite sheets: pointers to {picture, mask, columns, rows}
+
+def pictures(dump):
+    import struct
+    def sheet(k):
+        p = struct.unpack('>I', dump[SHEETS + 4 * k:SHEETS + 4 * k + 4])[0]
+        g, m, c, r = struct.unpack('>IIhh', dump[p:p + 12])
+        return g, m, c, r
+    def pix(a, x, y):
+        v = 0
+        for pl in range(4): v |= ((dump[a + pl * PLANE + y * 40 + x // 8] >> (7 - x % 8)) & 1) << pl
+        return v
+    def area(k):
+        g, m, c, r = sheet(k)
+        return [[pix(g, x, y) for x in range((c - 1) * 16)] for y in range(r)]
+    out = []
+    # VERSUCH ES / NOCHEINMAL: two sheets side by side, $CA on the left, $CB
+    # 64 pixels to its right (sprites 54 apart, and $CB's sheet adds 10): the
+    # English is composed across both, then split
+    gl, _, cl, rl = sheet(0xCA); gr, _, cr, rr = sheet(0xCB)
+    wl, wr = (cl - 1) * 16, (cr - 1) * 16
+    screen = compose([small_text('TRY'), small_text('AGAIN')], wl + wr, rl)
+    left = [row[0:wl] for row in screen]
+    right = [row[wl:wl + wr] for row in screen]
+    out.append((0xCA, area(0xCA), left))
+    out.append((0xCB, area(0xCB), right))
+    g, m, c, r = sheet(0xA0)                      # BEENDET (under MISSION / PHASE)
+    out.append((0xA0, area(0xA0), compose([big_text('COMPLETE', 17, (c - 1) * 16 - 4)], (c - 1) * 16, r)))
+    g, m, c, r = sheet(0xC1)                      # SPIELENDE
+    out.append((0xC1, area(0xC1), compose([big_text('GAME OVER', 14, (c - 1) * 16 - 4)], (c - 1) * 16, r)))
+    return out
+
+
+# ---- the banners over the roll of honour (rankfont picture: 320 x 256, 5 planes
+# of 10240 bytes): SIEGREICHE HELDON and IN AUSFUEHRUNG SEINER DIENSTE
+# VERSCHWUNDEN, gold (colour 12) on stone. The English is drawn on stone taken
+# from the empty stone block in the same picture.
+RANKFONT = 0x3294A
+RANK_PLANE = 10240
+BANNERS = [(186, 'HEROES IN VICTORY'), (214, 'LOST IN SERVICE')]
+
+def banners(dump):
+    def pix(x, y):
+        v = 0
+        for pl in range(5): v |= ((dump[RANKFONT + pl * RANK_PLANE + y * 40 + x // 8] >> (7 - x % 8)) & 1) << pl
+        return v
+    stone = [[pix(x, y) for x in range(113, 250)] for y in range(18, 39)]
+    out = []
+    for row, word in BANNERS:
+        de = [[pix(x, row + y) for x in range(224)] for y in range(28)]
+        en = [[v for v in r] for r in de]
+        for y in range(28):                          # the German letters become stone
+            for x in range(224):
+                if 9 <= de[y][x] <= 16: en[y][x] = stone[y % len(stone)][(x * 7 + y * 3) % len(stone[0])]
+        text = big_text(word, 13, 214)
+        y0 = (28 - len(text)) // 2
+        x0 = (224 - len(text[0])) // 2
+        for y, line in enumerate(text):
+            for x, ch in enumerate(line):
+                if ch == '#': en[y0 + y][x0 + x] = 12
+        out.append((row, de, en))
+    return out
 
 main()
