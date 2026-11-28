@@ -12,12 +12,16 @@
  * Each is a row in the launcher's ENHANCEMENTS panel with a few values to step
  * through; its value is saved as enh_<key>= in the settings. To add one: a new
  * ENH_ name here, an entry in ENHANCEMENTS[] (launcher.c), then use
- * set.enh[ENH_...] where it takes effect. Value 0 is always the original game. */
-enum { ENH_CPU, ENH_MOUSE, ENH_STEREO, ENH_COUNT };
+ * set.enh[ENH_...] where it takes effect. Value 0 is always the original game.
+ * The trainer's options are rows of the same kind (trainer = 1), in their own panel. */
+enum { ENH_CPU, ENH_MOUSE, ENH_STEREO,
+       TR_INVINCIBLE, TR_RECRUITS, TR_SQUAD,          /* the trainer's rows */
+       ENH_COUNT };
 #define ENH_MAX 32                  /* room in the settings */
 #define ENH_VALUES 6
 
 typedef struct Enhancement {
+    int trainer;                    /* 1: in the TRAINER panel */
     const char *key;                /* in the settings file */
     const char *name;               /* the row's label */
     int count;                      /* how many values */

@@ -3,6 +3,7 @@
 #include "m68k.h"
 #include <stdio.h>
 #include <stdarg.h>
+#include <stdlib.h>
 
 uint8_t ram[0x1000000];
 
@@ -31,9 +32,25 @@ unsigned int m68k_read_memory_32(unsigned int a)
 {
     return m68k_read_memory_16(a) << 16 | m68k_read_memory_16(a + 2);
 }
+/* tests: CF_WWATCH=lo-hi logs CPU writes there (CF_WWATCH_FROM=frame: from then on) */
+static uint32_t ww_lo = 1, ww_hi;
+static void wwatch(uint32_t a, uint32_t v, int size)
+{
+    if (ww_lo == 1) {
+        const char *e = getenv("CF_WWATCH");
+        ww_lo = 0; ww_hi = 0;
+        if (e) sscanf(e, "%x-%x", &ww_lo, &ww_hi);
+    }
+    if (a + (uint32_t)size <= ww_lo || a > ww_hi) return;
+    static int n;
+    if (n++ < 400000) fprintf(stderr, "w%d $%06X = %X pc $%06X\n", size, a, v, m68k_get_reg(NULL, M68K_REG_PPC));
+}
+
 void m68k_write_memory_8(unsigned int a, unsigned int v)
 {
     a &= 0xFFFFFF;
+    if (ww_hi) wwatch(a, v, 1);
+    else if (ww_lo == 1) wwatch(a, v, 1);
     if (custom(a)) chips_write(a, v & 0xFF, 1);
     else if (cia(a)) cia_write(a, v & 0xFF);
     else if (mapped(a) && a < ROM_BASE) wr8(a, v);
@@ -41,6 +58,8 @@ void m68k_write_memory_8(unsigned int a, unsigned int v)
 void m68k_write_memory_16(unsigned int a, unsigned int v)
 {
     a &= 0xFFFFFF;
+    if (ww_hi) wwatch(a, v, 2);
+    else if (ww_lo == 1) wwatch(a, v, 2);
     if (custom(a)) chips_write(a, v & 0xFFFF, 2);
     else if (cia(a)) { cia_write(a & ~1u, (v >> 8) & 0xFF); cia_write(a | 1, v & 0xFF); }
     else if (mapped(a) && a < ROM_BASE) wr16(a, v);

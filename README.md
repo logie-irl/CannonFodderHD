@@ -44,6 +44,13 @@ An app with your disks inside is for your own use only.
   - MOUSE SPEED: how far the pointer goes for a move of your Mac's mouse.
   - STEREO: AMIGA (each channel hard left or right), WIDE, MONO.
 
+- **Trainer** (same kind of rows, in their own panel):
+  - INVINCIBLE: nothing kills your troops (the game's own invincibility
+    power-up, kept on). Cmd+I in the game.
+  - RECRUITS: ENDLESS keeps at least 30 on Boot Hill. Cmd+R adds 15 any time.
+  - SQUAD SIZE: MAP, or at least 4, 6 or 8 troops each phase (8 is the most
+    the game can handle).
+
   Adding one: a name in `enum` in src/launcher.h, a row in `ENHANCEMENTS[]` in
   src/launcher.c, then use `set.enh[ENH_...]` where it takes effect. The
   launcher draws the row and saves it.

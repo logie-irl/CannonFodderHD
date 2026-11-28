@@ -22,6 +22,6 @@ endif()
 
 # ---- the game
 find_package(SDL3 REQUIRED CONFIG)
-add_executable(cannonfodder src/main.c src/mem.c src/chips.c src/cia.c src/disk.c src/launcher.c)
+add_executable(cannonfodder src/main.c src/mem.c src/chips.c src/cia.c src/disk.c src/launcher.c src/trainer.c)
 target_link_libraries(cannonfodder PRIVATE musashi SDL3::SDL3)
 target_compile_options(cannonfodder PRIVATE -Wall -Wextra -O2)

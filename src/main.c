@@ -11,6 +11,7 @@
 #include "amiga.h"
 #include "m68k.h"
 #include "launcher.h"
+#include "trainer.h"
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,6 +116,7 @@ static void trace(unsigned pc)
     uint32_t from = prev_pc;
     prev_pc = pc;
     if (copylock(pc, from)) { prev_pc = 0; return; }
+    trainer_pc(pc);
     if (ring_on < 0) ring_on = getenv("CF_RING") != NULL;
     if (ring_on > 0 && pc >= 0x1000000) ring_on = 2;
     if (ring_on == 1) {
@@ -174,6 +176,7 @@ static int boot(char *err, size_t n)
 static void one_frame(void)
 {
     frame++;
+    trainer_frame();
     chips_frame_start();
     cia_vsync();
     for (int l = 0; l < FRAME_LINES; l++) {
@@ -211,7 +214,10 @@ static void scripted(void)
     for (const char *p = c; p && *p;) {
         int fr, dx, dy;
         if (sscanf(p, "%d:%d:%d", &fr, &dx, &dy) == 3) {
-            if ((uint32_t)fr == frame) chips_mouse(dx, dy, 0, 0);
+            if (frame >= (uint32_t)fr && frame < (uint32_t)fr + 10) {   /* the move spread over 10 frames */
+                int k = (int)(frame - (uint32_t)fr);
+                chips_mouse(dx * (k + 1) / 10 - dx * k / 10, dy * (k + 1) / 10 - dy * k / 10, 0, 0);
+            }
             if ((uint32_t)fr + 10 == frame) chips_mouse(0, 0, 1, 0);
             if ((uint32_t)fr + 14 == frame) chips_mouse(0, 0, 0, 0);
         }
@@ -454,6 +460,19 @@ static int run_window(SDL_Window *win, SDL_Renderer *ren)
                     case SDLK_D: set.display = (set.display + 1) % 3; apply_display(win, ren, 1); say(DN[set.display]); break;
                     case SDLK_L: set.scanlines = !set.scanlines; say(set.scanlines ? "SCANLINES ON" : "SCANLINES OFF"); break;
                     case SDLK_G: set.filter = (set.filter + 1) % 3; apply_display(win, ren, 0); say(FN[set.filter]); break;
+                    case SDLK_I:
+                        set.enh[TR_INVINCIBLE] = tr_invincible = !tr_invincible;
+                        if (!tr_invincible) trainer_mortal();
+                        say(tr_invincible ? "TRAINER: INVINCIBLE TROOPS" : "TRAINER: TROOPS CAN DIE");
+                        break;
+                    case SDLK_R: {
+                        static char m[48];
+                        int v = trainer_add_recruits(15);
+                        if (v < 0) SDL_snprintf(m, sizeof m, "TRAINER: NOT IN THE GAME YET");
+                        else SDL_snprintf(m, sizeof m, "TRAINER: %d RECRUITS", v);
+                        say(m);
+                        break;
+                    }
                     case SDLK_MINUS: case SDLK_EQUALS: {
                         int c = set.enh[ENH_CPU] + (ev.key.key == SDLK_MINUS ? -1 : 1);
                         if (c >= 0 && c < ENHANCEMENTS[ENH_CPU].count) { set.enh[ENH_CPU] = c; cpu_mult = CPU_MULT[c]; }
@@ -555,6 +574,10 @@ int main(int argc, char **argv)
         }
         cpu_mult = CPU_MULT[set.enh[ENH_CPU]];
     }
+    tr_invincible = set.enh[TR_INVINCIBLE];
+    tr_recruits = set.enh[TR_RECRUITS];
+    tr_squad = set.enh[TR_SQUAD];
+    if (getenv("CF_TRAINER")) sscanf(getenv("CF_TRAINER"), "%d,%d,%d", &tr_invincible, &tr_recruits, &tr_squad);   /* tests */
     if (getenv("CF_CPU")) cpu_mult = atoi(getenv("CF_CPU"));
     char err[256];
     if (boot(err, sizeof err)) {

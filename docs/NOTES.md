@@ -87,3 +87,20 @@ learned getting it to run for real:
 Test hooks used for this (headless runner): `CF_WATCH=hex` prints registers
 when the PC gets there, `CF_RING=1` prints the last 4000 instructions before an
 unhandled exception or `CF_STOP_AT`, `CF_VECLOG=1` logs exceptions taken.
+
+## The trainer (src/trainer.c)
+
+Found from the routine that counts the troops a phase needs ($9E37E in the
+German version; OpenFodder's Phase_Soldiers_Count), so it follows the game if
+another version puts it elsewhere: the sprite table (45 sprites of 118 bytes at
+$FDB2C), the squad (8 records of 12 bytes at $80664) and the recruits left
+(word at $80638). Sprite fields: +0 x (-32768 free), +4 y, +24 type (0 your
+troops), +70 its squad record, +117 power-up flags (bit 1 invincible). Squad
+record +4: its sprite's offset in the table.
+
+- Invincible: bit 1 of +117 set on your troops every frame.
+- Bigger squad: when the counting routine starts, troop sprites are copied
+  into free slots among the first 30, so the game takes more recruits.
+- Recruits: the word kept at 30 or more; Cmd+R adds 15.
+
+Test hooks: CF_TRAINER=invincible,recruits,squad; CF_WWATCH=lo-hi logs writes.

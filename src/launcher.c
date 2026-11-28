@@ -13,15 +13,21 @@
 /* ---- the enhancements: value 0 is always the original game ---- */
 const int CPU_MULT[] = {1, 2, 4, 8};
 const Enhancement ENHANCEMENTS[ENH_COUNT] = {
-    [ENH_CPU] = {"cpu", "CPU SPEED", 4, {"A500", "X2", "X4", "X8"},
+    [ENH_CPU] = {0, "cpu", "CPU SPEED", 4, {"A500", "X2", "X4", "X8"},
                  {"7 MHZ, AS THE AMIGA 500", "LESS SLOWDOWN", "LESS SLOWDOWN STILL", "NO SLOWDOWN"},
                  "CMD+- CMD+="},
-    [ENH_MOUSE] = {"mouse", "MOUSE SPEED", 4, {"AMIGA", "SLOW", "FAST", "FASTER"},
+    [ENH_MOUSE] = {0, "mouse", "MOUSE SPEED", 4, {"AMIGA", "SLOW", "FAST", "FASTER"},
                    {"AS AN AMIGA MOUSE ON THIS MAC", "FINER AIMING", "LESS DESK FOR THE SAME MOVE", "LESS DESK FOR THE SAME MOVE"},
                    NULL},
-    [ENH_STEREO] = {"stereo", "STEREO", 3, {"AMIGA", "WIDE", "MONO"},
+    [ENH_STEREO] = {0, "stereo", "STEREO", 3, {"AMIGA", "WIDE", "MONO"},
                     {"FULL LEFT AND RIGHT, AS THE AMIGA", "SOME OF EACH SIDE IN THE OTHER", "BOTH SIDES TOGETHER"},
                     NULL},
+    [TR_INVINCIBLE] = {1, "invincible", "INVINCIBLE", 2, {"OFF", "ON"},
+                       {"BULLETS AND BLASTS KILL", "NOTHING KILLS YOUR TROOPS"}, "CMD+I"},
+    [TR_RECRUITS] = {1, "recruits", "RECRUITS", 2, {"NORMAL", "ENDLESS"},
+                     {"15 MORE EACH MISSION", "NEVER RUN OUT ON BOOT HILL"}, "CMD+R +15"},
+    [TR_SQUAD] = {1, "squad", "SQUAD SIZE", 4, {"MAP", "4", "6", "8"},
+                  {"AS MANY AS THE MISSION GIVES", "AT LEAST 4 TROOPS EACH PHASE", "AT LEAST 6 TROOPS EACH PHASE", "8 TROOPS EACH PHASE"}, NULL},
 };
 
 void settings_defaults(Settings *s)
@@ -168,7 +174,7 @@ static void backdrop(SDL_Renderer *r, float t)
         SDL_RenderFillRect(r, &p);
     }
     /* the hill */
-#define HILL(hx) (330 + 25 * SDL_cosf(((hx) - 560) / 160.0f) - ((hx) > 420 && (hx) < 700 ? 34 * SDL_cosf(((hx) - 560) / 90.0f) : 0))
+#define HILL(hx) (352 + 25 * SDL_cosf(((hx) - 560) / 160.0f) - ((hx) > 420 && (hx) < 700 ? 34 * SDL_cosf(((hx) - 560) / 90.0f) : 0))
     for (int x = 0; x < LW; x += 2) {
         float hx = (float)x;
         float h = HILL(hx);
@@ -256,7 +262,7 @@ int launcher_run(SDL_Window *win, SDL_Renderer *ren, Settings *s, const char *ba
         SDL_SetRenderScale(ren, 1, 1);
 
         const float L = 28, V = 160;
-        float y = 74;
+        float y = 70;
         Box b;
 #define HOVER(bx) inside(bx, mx, my)
 #define CLICKED(bx) (click == 1 && inside(bx, mx, my))
@@ -275,19 +281,18 @@ int launcher_run(SDL_Window *win, SDL_Renderer *ren, Settings *s, const char *ba
                 upper(up, sizeof up, nm ? nm + 1 : s->disk[d]);
                 text(ren, V, y + 4, C_OK, up);
             } else text(ren, V, y + 4, C_BAD, "NOT SET");
-            y += 14;
+            y += 12;
         }
         if (!s->bundled) {
-            b = button(ren, LW - 28 - 120, 74, 120, "CHOOSE DISKS", HOVER(((Box){LW - 148, 74, 120, 16})), 1);
+            b = button(ren, LW - 28 - 120, 70, 120, "CHOOSE DISKS", HOVER(((Box){LW - 148, 70, 120, 16})), 1);
             if (CLICKED(b)) pick(win);
-            text(ren, LW - 28 - 120, 96, C_DIM, "ALL 3 AT ONCE");
-            text(ren, LW - 28 - 120, 106, C_DIM, "(IPF IMAGES)");
+            text(ren, LW - 28 - 120, 90, C_DIM, "ALL 3, IPF IMAGES");
         }
         if (note[0]) text(ren, V, y + 2, note_rgb, note);
-        y += 18;
+        y += 22;
 
         /* the picture */
-        frame(ren, (Box){L - 8, y - 6, LW - 2 * L + 16, 70}, C_PANEL, C_DIM);
+        frame(ren, (Box){L - 8, y - 5, LW - 2 * L + 16, 12 + 3 * 17 + 4}, C_PANEL, C_DIM);
         text(ren, L, y, C_GOLD, "PICTURE");
         y += 12;
         text(ren, L, y + 4, C_TEXT, "WINDOW SIZE");
@@ -311,13 +316,13 @@ int launcher_run(SDL_Window *win, SDL_Renderer *ren, Settings *s, const char *ba
         b = button(ren, 500, y, 48, s->fullscreen ? "ON" : "OFF", HOVER(((Box){500, y, 48, 16})), 1);
         if (CLICKED(b)) s->fullscreen = !s->fullscreen;
         text(ren, 556, y + 4, C_DIM, "F11");
-        y += 18;
+        y += 17;
         text(ren, L, y + 4, C_TEXT, "DISPLAY");
         b = button(ren, V, y, 64, DISPLAYS[s->display % 3], HOVER(((Box){V, y, 64, 16})), 1);
         if (CLICKED(b)) s->display = (s->display + 1) % 3;
         text(ren, V + 76, y + 4, C_DIM, DISPLAY_HELP[s->display % 3]);
         text(ren, 516, y + 4, C_DIM, "CMD+D");
-        y += 18;
+        y += 17;
         text(ren, L, y + 4, C_TEXT, "SCANLINES");
         b = button(ren, V, y, 64, s->scanlines ? "ON" : "OFF", HOVER(((Box){V, y, 64, 16})), 1);
         if (CLICKED(b)) s->scanlines = !s->scanlines;
@@ -326,32 +331,37 @@ int launcher_run(SDL_Window *win, SDL_Renderer *ren, Settings *s, const char *ba
         b = button(ren, V + 196, y, 64, FILTERS[s->filter % 3], HOVER(((Box){V + 196, y, 64, 16})), 1);
         if (CLICKED(b)) s->filter = (s->filter + 1) % 3;
         text(ren, 516, y + 4, C_DIM, "CMD+G");
-        y += 30;
+        y += 26;
 
-        /* the enhancements */
-        frame(ren, (Box){L - 8, y - 6, LW - 2 * L + 16, 18 + 18 * ENH_COUNT}, C_PANEL, C_DIM);
-        text(ren, L, y, C_GOLD, "ENHANCEMENTS");
-        text(ren, 300, y, C_DIM, "LEFT VALUE = THE ORIGINAL GAME");
-        y += 12;
-        for (int e = 0; e < ENH_COUNT; e++) {
-            const Enhancement *E = &ENHANCEMENTS[e];
-            int v = s->enh[e];
-            text(ren, L, y + 4, v ? C_VALUE : C_TEXT, E->name);
-            b = button(ren, V, y, 20, "<", HOVER(((Box){V, y, 20, 16})), v > 0);
-            if (CLICKED(b) && v > 0) s->enh[e] = --v;
-            button(ren, V + 24, y, 64, E->value[v], 0, 1);
-            b = button(ren, V + 92, y, 20, ">", HOVER(((Box){V + 92, y, 20, 16})), v < E->count - 1);
-            if (CLICKED(b) && v < E->count - 1) s->enh[e] = ++v;
-            text(ren, V + 124, y + 4, C_DIM, E->help[v]);
-            if (E->keys) text(ren, 516, y + 4, C_DIM, E->keys);
-            y += 18;
+        /* the enhancements, then the trainer: rows from ENHANCEMENTS[] */
+        for (int g = 0; g < 2; g++) {
+            int rows = 0;
+            for (int e = 0; e < ENH_COUNT; e++) rows += ENHANCEMENTS[e].trainer == g;
+            frame(ren, (Box){L - 8, y - 5, LW - 2 * L + 16, 12 + 17 * (float)rows + 4}, C_PANEL, g ? 0x8A4030u : C_DIM);
+            text(ren, L, y, g ? 0xF07050u : C_GOLD, g ? "TRAINER" : "ENHANCEMENTS");
+            text(ren, 300, y, C_DIM, g ? "CHEATS: FOR FUN, NOT FOR GLORY" : "LEFT VALUE = THE ORIGINAL GAME");
+            y += 12;
+            for (int e = 0; e < ENH_COUNT; e++) {
+                const Enhancement *E = &ENHANCEMENTS[e];
+                if (E->trainer != g) continue;
+                int v = s->enh[e];
+                text(ren, L, y + 4, v ? C_VALUE : C_TEXT, E->name);
+                b = button(ren, V, y, 20, "<", HOVER(((Box){V, y, 20, 16})), v > 0);
+                if (CLICKED(b) && v > 0) s->enh[e] = --v;
+                button(ren, V + 24, y, 64, E->value[v], 0, 1);
+                b = button(ren, V + 92, y, 20, ">", HOVER(((Box){V + 92, y, 20, 16})), v < E->count - 1);
+                if (CLICKED(b) && v < E->count - 1) s->enh[e] = ++v;
+                text(ren, V + 124, y + 4, C_DIM, E->help[v]);
+                if (E->keys) text(ren, 516, y + 4, C_DIM, E->keys);
+                y += 17;
+            }
+            y += 9;
         }
 
-        text(ren, L, LH - 76, C_DIM, "IN THE GAME: CLICK TO CAPTURE THE MOUSE, F12 LETS IT GO.");
-        text(ren, L, LH - 64, C_DIM, "DISKS ARE SWAPPED FOR YOU.   CMD+Q QUIT");
+        text(ren, L, LH - 62, C_DIM, "CLICK TO CAPTURE THE MOUSE, F12 FREES IT, CMD+Q QUITS");
 
         /* PLAY */
-        Box play = {(LW - 360) / 2, LH - 44, 360, 27};
+        Box play = {(LW - 360) / 2, LH - 46, 360, 27};
         frame(ren, play, HOVER(play) && ok ? C_HOVER : C_PANEL, ok ? C_GOLD : C_DIM);
         SDL_SetRenderScale(ren, 1.5f, 1.5f);
         static const char pl[] = "PLAY";
