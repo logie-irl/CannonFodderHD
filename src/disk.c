@@ -18,7 +18,7 @@ typedef struct Track {
     uint16_t *tm;                              /* per byte cell time, 1000 = 2 us a bit; NULL = all 1000 */
 } Track;
 typedef struct Disk { Track t[TRACKS]; int loaded; } Disk;
-static Disk disks[3];
+static Disk disks[4];                          /* 3: a scratch slot for disk_probe */
 static int cur = -1;                          /* the disk in the drive */
 static int cyl, head, motor, changed = 1, selected;
 static uint32_t rot;                           /* the bit under the head */
@@ -107,7 +107,7 @@ static uint16_t *copylock_density(const Bits *b, const Layout *lay)
 
 int disk_load(int n, const char *path, char *err, size_t errlen)
 {
-    if (n < 0 || n > 2) return -1;
+    if (n < 0 || n > 3) return -1;
     FILE *f = fopen(path, "rb");
     if (!f) { snprintf(err, errlen, "CANNOT OPEN %s", path); return -1; }
     fseek(f, 0, SEEK_END);
@@ -335,4 +335,48 @@ int disk_bootblock(uint8_t out[1024])
         got |= 1 << sec;
     }
     return got == 3 ? 0 : -1;
+}
+
+/* which disk of the three an image is (1-3), from the number in its SOS track
+ * headers ('SOS6', then disk << 16 | track); 0 if it is not one of them */
+static uint32_t raw32(const Track *t, uint32_t i)
+{
+    return (uint32_t)word_at(t, i) << 16 | word_at(t, i + 16);
+}
+
+static uint32_t sos_long(const Track *t, uint32_t d, int k)       /* long k of an SOS track's data at bit d */
+{
+    return (raw32(t, d + 32u * (uint32_t)k) & 0x55555555u) | (raw32(t, d + 32u * (1539u + (uint32_t)k)) & 0x55555555u) << 1;
+}
+
+int disk_probe(const char *path)
+{
+    char err[200];
+    if (disk_load(3, path, err, sizeof err)) return 0;
+    int found = 0;
+    for (int T = 2; T < TRACKS && !found; T++) {             /* the directory: SOS track 2 */
+        const Track *t = &disks[3].t[T];
+        if (!t->bits) continue;
+        for (uint32_t i = 0; i < t->n; i++) {
+            if (word_at(t, i) != 0x4489 || word_at(t, i + 16) != 0x4489) continue;
+            uint32_t d = i + 32;
+            if (sos_long(t, d, 0) != 0x534F5336u || sos_long(t, d, 2) != 2) break;
+            uint8_t dir[6144];
+            for (int k = 0; k < 1536; k++) {
+                uint32_t v = sos_long(t, d, 3 + k);
+                dir[4 * k] = (uint8_t)(v >> 24); dir[4 * k + 1] = (uint8_t)(v >> 16);
+                dir[4 * k + 2] = (uint8_t)(v >> 8); dir[4 * k + 3] = (uint8_t)v;
+            }
+            int n = dir[26] << 8 | dir[27];
+            for (int e = 0; e < n && 64 + 32 * e <= 6144; e++) {   /* the game's own disk check: a file "diskN" */
+                const uint8_t *nm = dir + 32 + 32 * e;
+                if (!memcmp(nm, "disk", 4) && nm[4] >= '1' && nm[4] <= '3' && nm[5] == 0) { found = nm[4] - '0'; break; }
+            }
+            break;
+        }
+    }
+    Disk *dk = &disks[3];
+    for (int T = 0; T < TRACKS; T++) { free(dk->t[T].bits); free(dk->t[T].tm); dk->t[T].bits = NULL; dk->t[T].tm = NULL; dk->t[T].n = 0; }
+    dk->loaded = 0;
+    return found;
 }

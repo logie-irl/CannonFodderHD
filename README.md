@@ -17,12 +17,41 @@ images: the 3-disk version.
 ## Status
 
 Boots from your disks, runs the intro, Boot Hill and the mission briefing, and
-plays Mission 1 (headless tests so far; the Mac window and launcher are next).
-The game's Copylock is skipped with the key it checks for (see docs/NOTES.md).
-`tools/sos.py` reads the disks the way the game does.
+plays Mission 1. The game's Copylock is skipped with the key it checks for (see
+docs/NOTES.md). `tools/sos.py` reads the disks the way the game does.
 
 ## Building (macOS)
 
     brew install cmake sdl3
     git clone https://github.com/logie-irl/CannonFodderHD.git && cd CannonFodderHD
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
+    sh tools/make_app.sh --with-data ~/Downloads/cannon-fodder   # your 3 IPF disks inside
+    open CannonFodderHD.app
+
+Without `--with-data` the app has no game inside and the launcher asks for your
+disks (CHOOSE DISKS: pick all three; each goes to its slot by what is on it).
+An app with your disks inside is for your own use only.
+
+## The launcher
+
+- **Disks**: your three IPF images. The game asks for disks 2 and 3; they are
+  swapped for you.
+- **Picture**: window size, full screen (F11), display PIXEL / SMOOTH / 4:3
+  (Cmd+D), scanlines (Cmd+L), filter NONE / EDGES / CRT (Cmd+G).
+- **Enhancements**: each row's first value is the original game.
+  - CPU SPEED: A500, x2, x4, x8 (Cmd+- / Cmd+= in the game): less slowdown
+    when the screen is busy.
+  - MOUSE SPEED: how far the pointer goes for a move of your Mac's mouse.
+  - STEREO: AMIGA (each channel hard left or right), WIDE, MONO.
+
+  Adding one: a name in `enum` in src/launcher.h, a row in `ENHANCEMENTS[]` in
+  src/launcher.c, then use `set.enh[ENH_...]` where it takes effect. The
+  launcher draws the row and saves it.
+
+In the game: click to capture the mouse, F12 lets it go, Cmd+Q quits.
+
+## Command line
+
+    build/cannonfodder                          # the launcher
+    build/cannonfodder D1.ipf D2.ipf D3.ipf     # straight into the game
+    build/cannonfodder --probe D2.ipf           # which disk an image is (prints 2)

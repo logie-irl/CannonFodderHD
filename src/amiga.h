@@ -68,6 +68,7 @@ void     disk_dsklen(uint16_t v);
 void     disk_line(void);                  /* DMA completion, index pulses */
 int      disk_bootblock(uint8_t out[1024]);   /* disk 1's boot block (AmigaDOS sectors 0-1) */
 uint16_t disk_dskbytr(void);
+int      disk_probe(const char *path);     /* which disk (1-3) an IPF image is, 0 none */
 
 void log_msg(const char *fmt, ...);
 

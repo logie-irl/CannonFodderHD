@@ -1,7 +1,8 @@
 /* CannonFodderHD: Cannon Fodder's own 68000 program from your disks, on an
  * emulated Amiga 500 (1 MB chip memory, 512 KB slow memory, no Kickstart).
  *
- *   cannonfodder DISK1.ipf DISK2.ipf DISK3.ipf            in a window
+ *   cannonfodder                                          the launcher, then the game
+ *   cannonfodder DISK1.ipf DISK2.ipf DISK3.ipf            straight into the game
  *   cannonfodder DISK1.ipf ... --headless FRAMES          no window (tests)
  *
  * Tests (headless): CF_SHOTS=f1,f2,... saves frame_N.ppm; CF_CLICK=frame:dx:dy,...
@@ -9,6 +10,7 @@
  * logs each new PC page; CF_STOP_AT=hex stops when the PC gets there. */
 #include "amiga.h"
 #include "m68k.h"
+#include "launcher.h"
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -264,22 +266,174 @@ static int rawkey(SDL_Scancode sc)
 }
 
 
-static int run_window(void)
+/* ---- the game in a window, one emulated PAL frame per 20 ms ---- */
+static Settings set;
+static const char *toast;
+static Uint64 toast_until;
+static SDL_Texture *tex, *mid, *ftex, *crt_mask;
+static uint32_t fb2[512][640], fb4[1024][1280];   /* FILTER EDGES: the picture at 2x and 4x */
+static int mid_h;
+#define PH 256                                  /* the PAL picture's lines */
+
+static void say(const char *t) { toast = t; toast_until = SDL_GetTicks() + 1800; }
+
+/* Scale2x (EPX): each pixel becomes four, a corner taking a neighbour's colour
+ * where two neighbours agree, which rounds off the stair steps of edges */
+static void scale2x(const uint32_t *src, int w, int h, int sp, uint32_t *dst, int dp)
 {
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
-    SDL_Window *win;
-    SDL_Renderer *ren;
-    if (!SDL_CreateWindowAndRenderer("CannonFodderHD", 960, 768, SDL_WINDOW_RESIZABLE, &win, &ren)) return 1;
-    SDL_SetRenderLogicalPresentation(ren, 320, 256, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    for (int y = 0; y < h; y++) {
+        const uint32_t *r = src + y * sp, *up = y ? r - sp : r, *dn = y + 1 < h ? r + sp : r;
+        uint32_t *o0 = dst + 2 * y * dp, *o1 = o0 + dp;
+        for (int x = 0; x < w; x++) {
+            uint32_t P = r[x], A = up[x], D = dn[x], C = x ? r[x - 1] : P, B = x + 1 < w ? r[x + 1] : P;
+            o0[2 * x] = C == A && C != D && A != B ? A : P;
+            o0[2 * x + 1] = A == B && A != C && B != D ? B : P;
+            o1[2 * x] = D == C && D != B && C != A ? C : P;
+            o1[2 * x + 1] = B == D && B != A && D != C ? D : P;
+        }
+    }
+}
+
+/* PIXEL: whole-number scaling of 320 x 256. SMOOTH and 4:3 (and the filters):
+ * the picture is first drawn 5x into `mid`, sharp, and that is scaled smoothly. */
+static void apply_display(SDL_Window *win, SDL_Renderer *ren, int resize)
+{
+    int h = set.display == 2 ? 240 : PH;
+    if (resize && !(SDL_GetWindowFlags(win) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))) {
+        int w, wh;
+        SDL_GetWindowSize(win, &w, &wh);
+        SDL_SetWindowSize(win, w, w * h / 320);
+    }
+    if (set.display == 0 && !set.filter) {
+        SDL_SetRenderLogicalPresentation(ren, 320, PH, SDL_LOGICAL_PRESENTATION_INTEGER_SCALE);
+        return;
+    }
+    int mh = set.display == 2 ? 1200 : 5 * PH;
+    if (!mid || mid_h != mh) {
+        if (mid) SDL_DestroyTexture(mid);
+        mid = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_TARGET, 1600, mh);
+        mid_h = mh;
+        if (mid) SDL_SetTextureScaleMode(mid, SDL_SCALEMODE_LINEAR);
+    }
+    if (!mid) { set.display = 0; set.filter = 0; apply_display(win, ren, 0); return; }
+    SDL_SetRenderLogicalPresentation(ren, 1600, mh, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+}
+
+static void scanlines_a(SDL_Renderer *ren, float w, float rowh, int alpha)
+{
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, (Uint8)alpha);
+    float band = rowh / 2;
+    for (int y = 0; y < PH; y++) {
+        SDL_FRect r = {0, (float)y * rowh + (rowh - band), w, band};
+        SDL_RenderFillRect(ren, &r);
+    }
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+}
+
+static void draw_toast(SDL_Renderer *ren)
+{
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+    SDL_FRect bg = {2, 2, 8.0f * (float)SDL_strlen(toast) + 4, 12};
+    SDL_RenderFillRect(ren, &bg);
+    SDL_SetRenderDrawColor(ren, 255, 255, 255, 255);
+    SDL_RenderDebugText(ren, 4, 4, toast);
+}
+
+static void present(SDL_Renderer *ren)
+{
+    void *px;
+    int pitch;
+    if (SDL_LockTexture(tex, NULL, &px, &pitch)) {
+        for (int y = 0; y < PH; y++) memcpy((char *)px + y * pitch, chips_fb[y], 320 * 4);
+        SDL_UnlockTexture(tex);
+    }
+    int show = toast && SDL_GetTicks() < toast_until;
+    if ((set.display >= 1 || set.filter) && mid) {
+        SDL_SetRenderTarget(ren, mid);
+        if (set.filter == 1) {                            /* EDGES: Scale2x twice, then smooth scaling */
+            if (!ftex) {
+                ftex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, 1280, 4 * PH);
+                if (ftex) SDL_SetTextureScaleMode(ftex, SDL_SCALEMODE_LINEAR);
+            }
+            scale2x(&chips_fb[0][0], 320, PH, 320, &fb2[0][0], 640);
+            scale2x(&fb2[0][0], 640, 2 * PH, 640, &fb4[0][0], 1280);
+            if (ftex) SDL_UpdateTexture(ftex, NULL, fb4, 1280 * 4);
+            SDL_RenderTexture(ren, ftex ? ftex : tex, NULL, NULL);
+        } else if (set.filter == 2) {                     /* CRT: soft picture, scanlines, an aperture grille */
+            SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+            SDL_RenderTexture(ren, tex, NULL, NULL);
+            if (!crt_mask) {
+                static const uint32_t m[3] = {0xFFFFDCDC, 0xFFDCFFDC, 0xFFDCDCFF};
+                crt_mask = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, 3, 1);
+                if (crt_mask) {
+                    SDL_UpdateTexture(crt_mask, NULL, m, 12);
+                    SDL_SetTextureScaleMode(crt_mask, SDL_SCALEMODE_NEAREST);
+                    SDL_SetTextureBlendMode(crt_mask, SDL_BLENDMODE_MOD);
+                }
+            }
+            scanlines_a(ren, 1600, (float)mid_h / PH, 70);
+            if (crt_mask) SDL_RenderTextureTiled(ren, crt_mask, NULL, 3.0f, NULL);
+            SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_ADD);   /* a little glow */
+            SDL_SetTextureAlphaMod(tex, 40);
+            SDL_RenderTexture(ren, tex, NULL, NULL);
+            SDL_SetTextureAlphaMod(tex, 255);
+            SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
+            SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
+        } else SDL_RenderTexture(ren, tex, NULL, NULL);
+        if (set.scanlines && set.filter != 2) scanlines_a(ren, 1600, (float)mid_h / PH, 110);
+        if (show) { SDL_SetRenderScale(ren, 1600.0f / 320, (float)mid_h / PH); draw_toast(ren); SDL_SetRenderScale(ren, 1, 1); }
+        SDL_SetRenderTarget(ren, NULL);
+        SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+        SDL_RenderClear(ren);
+        SDL_RenderTexture(ren, mid, NULL, NULL);
+    } else {
+        SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+        SDL_RenderClear(ren);
+        SDL_RenderTexture(ren, tex, NULL, NULL);
+        if (set.scanlines) scanlines_a(ren, 320, 1, 110);
+        if (show) draw_toast(ren);
+    }
+    SDL_RenderPresent(ren);
+}
+
+/* the stereo enhancement: Paula's channels 0 and 3 are on the left, 1 and 2 on
+ * the right, nothing in between */
+static void stereo(int16_t *s, int n)
+{
+    int e = set.enh[ENH_STEREO];
+    if (!e) return;
+    int keep = e == 1 ? 70 : 50;                       /* WIDE: 70% own side; MONO: 50/50 */
+    for (int i = 0; i + 1 < n; i += 2) {
+        int l = s[i], r = s[i + 1];
+        s[i] = (int16_t)((l * keep + r * (100 - keep)) / 100);
+        s[i + 1] = (int16_t)((r * keep + l * (100 - keep)) / 100);
+    }
+}
+
+static int run_window(SDL_Window *win, SDL_Renderer *ren)
+{
+    SDL_SetWindowTitle(win, APP_TITLE);
+    {
+        int h = set.display == 2 ? 240 : PH;
+        SDL_SetWindowSize(win, 320 * set.scale, h * set.scale);
+        SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        SDL_SetWindowFullscreen(win, set.fullscreen);
+    }
     SDL_SetRenderVSync(ren, 1);
-    SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, 320, 256);
+    tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, 320, PH);
     SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
+    apply_display(win, ren, 0);
     SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, 44100};
     SDL_AudioStream *audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
     if (audio) SDL_ResumeAudioStreamDevice(audio);
     int captured = 0, left = 0, right = 0;
     Uint64 next = SDL_GetTicksNS();
     static int16_t snd[8192];
+    static const char *const DN[3] = {"DISPLAY: PIXEL", "DISPLAY: SMOOTH", "DISPLAY: 4:3"};
+    static const char *const FN[3] = {"FILTER: NONE", "FILTER: EDGES", "FILTER: CRT"};
+    static const char *const CN[4] = {"CPU: A500", "CPU: X2", "CPU: X4", "CPU: X8"};
+    say("CLICK TO CAPTURE THE MOUSE, F12 LETS IT GO");
     while (!stopped) {
         SDL_Event ev;
         float dx = 0, dy = 0;
@@ -288,7 +442,27 @@ static int run_window(void)
             else if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) {
                 int down = ev.type == SDL_EVENT_KEY_DOWN;
                 if (down && ev.key.scancode == SDL_SCANCODE_F12) { captured = 0; SDL_SetWindowRelativeMouseMode(win, false); continue; }
-                if ((ev.key.mod & SDL_KMOD_GUI) && ev.key.key == SDLK_Q) { stopped = 1; continue; }
+                if (down && ev.key.scancode == SDL_SCANCODE_F11) {
+                    set.fullscreen = !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN);
+                    SDL_SetWindowFullscreen(win, set.fullscreen);
+                    continue;
+                }
+                if (ev.key.mod & SDL_KMOD_GUI) {              /* Cmd keys are ours, not the game's */
+                    if (!down || ev.key.repeat) continue;
+                    switch (ev.key.key) {
+                    case SDLK_Q: stopped = 1; break;
+                    case SDLK_D: set.display = (set.display + 1) % 3; apply_display(win, ren, 1); say(DN[set.display]); break;
+                    case SDLK_L: set.scanlines = !set.scanlines; say(set.scanlines ? "SCANLINES ON" : "SCANLINES OFF"); break;
+                    case SDLK_G: set.filter = (set.filter + 1) % 3; apply_display(win, ren, 0); say(FN[set.filter]); break;
+                    case SDLK_MINUS: case SDLK_EQUALS: {
+                        int c = set.enh[ENH_CPU] + (ev.key.key == SDLK_MINUS ? -1 : 1);
+                        if (c >= 0 && c < ENHANCEMENTS[ENH_CPU].count) { set.enh[ENH_CPU] = c; cpu_mult = CPU_MULT[c]; }
+                        say(CN[set.enh[ENH_CPU]]);
+                        break;
+                    }
+                    }
+                    continue;
+                }
                 if (ev.key.repeat) continue;
                 int k = rawkey(ev.key.scancode);
                 if (k >= 0) cia_key(k, down);
@@ -298,29 +472,33 @@ static int run_window(void)
                 if (ev.button.button == SDL_BUTTON_LEFT) left = down;
                 if (ev.button.button == SDL_BUTTON_RIGHT) right = down;
             } else if (ev.type == SDL_EVENT_MOUSE_MOTION && captured) { dx += ev.motion.xrel; dy += ev.motion.yrel; }
+            else if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) { captured = 0; left = right = 0; SDL_SetWindowRelativeMouseMode(win, false); }
         }
+        static const float MOUSE[4] = {0.5f, 0.33f, 0.75f, 1.0f};   /* Amiga counts per Mac point */
         static float fx, fy;
-        fx += dx / 2; fy += dy / 2;
+        fx += dx * MOUSE[set.enh[ENH_MOUSE] & 3]; fy += dy * MOUSE[set.enh[ENH_MOUSE] & 3];
         int ix = (int)fx, iy = (int)fy;
         fx -= (float)ix; fy -= (float)iy;
         chips_mouse(SDL_clamp(ix, -100, 100), SDL_clamp(iy, -100, 100), captured && left, captured && right);
         one_frame();
-        if (audio) { int n = chips_audio(snd, 8192); SDL_PutAudioStreamData(audio, snd, n * 2); }
-        void *px; int pitch;
-        if (SDL_LockTexture(tex, NULL, &px, &pitch)) {
-            for (int y = 0; y < 256; y++) memcpy((char *)px + y * pitch, chips_fb[y], 320 * 4);
-            SDL_UnlockTexture(tex);
+        if (audio) {
+            int n = chips_audio(snd, 8192);
+            stereo(snd, n);
+            if (SDL_GetAudioStreamQueued(audio) < 44100 * 4 / 5) SDL_PutAudioStreamData(audio, snd, n * 2);
         }
-        SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
-        SDL_RenderClear(ren);
-        SDL_RenderTexture(ren, tex, NULL, NULL);
-        SDL_RenderPresent(ren);
+        const char *ws = getenv("CF_WINDOW_SHOT");        /* tests: frame:file.bmp, then stop */
+        if (ws && (uint32_t)atoi(ws) == frame && strchr(ws, ':')) {
+            SDL_Surface *sf = SDL_RenderReadPixels(ren, NULL);
+            if (sf) { SDL_SaveBMP(sf, strchr(ws, ':') + 1); SDL_DestroySurface(sf); }
+            stopped = 1;
+        }
+        present(ren);
         next += 20000000;
         Uint64 now = SDL_GetTicksNS();
         if (next > now) SDL_DelayNS(next - now);
         else if (now - next > 100000000) next = now;
     }
-    SDL_Quit();
+    if (audio) SDL_DestroyAudioStream(audio);
     return 0;
 }
 
@@ -328,6 +506,7 @@ int main(int argc, char **argv)
 {
     int headless = 0, frames = 100, nd = 0;
     for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--probe") && i + 1 < argc) { printf("%d\n", disk_probe(argv[i + 1])); return 0; }
         if (!strcmp(argv[i], "--headless")) { headless = 1; if (i + 1 < argc) frames = atoi(argv[++i]); }
         else {
             char err[256];
@@ -335,11 +514,68 @@ int main(int argc, char **argv)
             nd++;
         }
     }
-    if (!nd) { fprintf(stderr, "usage: cannonfodder DISK1.ipf [DISK2.ipf DISK3.ipf] [--headless FRAMES]\n"); return 1; }
+    if (headless && !nd) { fprintf(stderr, "usage: cannonfodder [DISK1.ipf DISK2.ipf DISK3.ipf] [--headless FRAMES]\n"); return 1; }
+
+    SDL_Window *win = NULL;
+    SDL_Renderer *ren = NULL;
+    settings_defaults(&set);
+    if (!headless) {
+        if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+        /* settings: ~/Library/Application Support/CannonFodderHD/CannonFodderHD/ */
+        char base[1024] = "", cfg[1200];
+        char *pref = SDL_GetPrefPath("CannonFodderHD", "CannonFodderHD");
+        if (pref) { SDL_strlcpy(base, pref, sizeof base); SDL_free(pref); }
+        SDL_snprintf(cfg, sizeof cfg, "%scannonfodder.cfg", base);
+        settings_load(&set, cfg);
+        const char *res = SDL_GetBasePath();             /* an app with the disks inside: Resources/diskN.ipf */
+        char bundled[3][1200];
+        int nb = 0;
+        for (int d = 0; d < 3; d++) {
+            SDL_snprintf(bundled[d], sizeof bundled[d], "%sdisk%d.ipf", res ? res : "", d + 1);
+            FILE *bf = fopen(bundled[d], "rb");
+            if (bf) { fclose(bf); nb++; }
+        }
+        if (nb == 3) { for (int d = 0; d < 3; d++) SDL_strlcpy(set.disk[d], bundled[d], sizeof set.disk[d]); set.bundled = 1; }
+        if (!SDL_CreateWindowAndRenderer(APP_TITLE, 1280, 800, SDL_WINDOW_RESIZABLE, &win, &ren)) {
+            fprintf(stderr, "SDL: %s\n", SDL_GetError());
+            return 1;
+        }
+        if (!nd) {                                      /* the launcher, then its disks */
+            int r = launcher_run(win, ren, &set, base);
+            settings_save(&set, cfg);
+            if (!r) { SDL_Quit(); return 0; }
+            for (int d = 0; d < 3; d++) {
+                char err[256];
+                if (disk_load(d, set.disk[d], err, sizeof err)) {
+                    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, APP_TITLE, err, win);
+                    SDL_Quit();
+                    return 1;
+                }
+            }
+        }
+        cpu_mult = CPU_MULT[set.enh[ENH_CPU]];
+    }
     if (getenv("CF_CPU")) cpu_mult = atoi(getenv("CF_CPU"));
     char err[256];
-    if (boot(err, sizeof err)) { fprintf(stderr, "%s\n", err); return 1; }
-    if (!headless) return run_window();
+    if (boot(err, sizeof err)) {
+        fprintf(stderr, "%s\n", err);
+        if (win) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, APP_TITLE, err, win);
+        return 1;
+    }
+    if (!headless) {
+        run_window(win, ren);
+        {                                               /* keep display changes made in the game */
+            char *pref = SDL_GetPrefPath("CannonFodderHD", "CannonFodderHD");
+            if (pref) {
+                char cfg[1200];
+                SDL_snprintf(cfg, sizeof cfg, "%scannonfodder.cfg", pref);
+                SDL_free(pref);
+                settings_save(&set, cfg);
+            }
+        }
+        SDL_Quit();
+        return 0;
+    }
     for (int f = 0; f < frames && !stopped; f++) { scripted(); one_frame(); }
     fprintf(stderr, "PC $%06X SR $%04X\n", m68k_get_reg(NULL, M68K_REG_PC), m68k_get_reg(NULL, M68K_REG_SR));
     chips_report();
